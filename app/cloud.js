@@ -146,16 +146,23 @@ const Cloud = (() => {
   }
 
   // ---------- публичный интерфейс (совместим с DB) ----------
+  function uuid() {
+    if (crypto && crypto.randomUUID) return crypto.randomUUID();
+    return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
+      const r = (Math.random() * 16) | 0;
+      return (c === "x" ? r : (r & 0x3) | 0x8).toString(16);
+    });
+  }
+
   async function listWorkers() {
     const all = await localAll("workers");
     return all.filter((x) => x.id != null)
       .sort((a, b) => (a.name || "").localeCompare(b.name || "", "ru"));
   }
   async function addWorker(name) {
-    const db = await openLocal();
-    const id = await reqP(db.transaction("workers", "readwrite").objectStore("workers")
-      .add({ name: name.trim(), active: true }));
-    await queueOp({ path: "workers", init: { method: "POST", body: JSON.stringify({ name: name.trim(), active: true }) } });
+    const id = uuid();
+    await localPut("workers", { id, name: name.trim(), active: true });
+    await queueOp({ path: "workers", init: { method: "POST", body: JSON.stringify({ id, name: name.trim(), active: true }) } });
     sync();
     return id;
   }
@@ -181,10 +188,9 @@ const Cloud = (() => {
   async function addObject(name) {
     const all = await localAll("objects");
     const order = all.length;
-    const db = await openLocal();
-    const id = await reqP(db.transaction("objects", "readwrite").objectStore("objects")
-      .add({ name: name.trim(), order, active: true }));
-    await queueOp({ path: "objects", init: { method: "POST", body: JSON.stringify({ name: name.trim(), order, active: true }) } });
+    const id = uuid();
+    await localPut("objects", { id, name: name.trim(), order, active: true });
+    await queueOp({ path: "objects", init: { method: "POST", body: JSON.stringify({ id, name: name.trim(), order, active: true }) } });
     sync();
     return id;
   }

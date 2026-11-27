@@ -1,5 +1,5 @@
 // sw.js — service worker: свежие файлы из сети, кэш как запасной вариант для офлайна.
-const CACHE = "uchet-v10";
+const CACHE = "uchet-v11";
 const ASSETS = [
   "./",
   "./index.html",
