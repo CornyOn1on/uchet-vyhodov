@@ -1,0 +1,523 @@
+// app.js — интерфейс ежедневника учёта выходов.
+const RESORT_ID = "resort"; // виртуальный объект "Отдых"
+const RESORT_NAME = "Отдых";
+
+const state = {
+  view: "day",            // day | object | settings | history
+  date: todayISO(),
+  workers: [],
+  objects: [],
+  day: null,              // { date, assignments, comment }
+  currentObjectId: null,
+  historyCache: null,
+  openCommentFor: null,   // id рабочего, у которого раскрыт комментарий
+};
+
+const $app = document.getElementById("app");
+
+function todayISO() {
+  const d = new Date();
+  const off = d.getTimezoneOffset();
+  const local = new Date(d.getTime() - off * 60000);
+  return local.toISOString().slice(0, 10);
+}
+
+function fmtDate(iso) {
+  const [y, m, d] = iso.split("-").map(Number);
+  const dt = new Date(y, m - 1, d);
+  const wd = ["вс", "пн", "вт", "ср", "чт", "пт", "сб"][dt.getDay()];
+  return `${d}.${String(m).padStart(2, "0")}.${y} (${wd})`;
+}
+
+function shiftDate(iso, days) {
+  const [y, m, d] = iso.split("-").map(Number);
+  const dt = new Date(y, m - 1, d + days);
+  const off = dt.getTimezoneOffset();
+  const local = new Date(dt.getTime() - off * 60000);
+  return local.toISOString().slice(0, 10);
+}
+
+function objById(id) {
+  if (id === RESORT_ID) return { id: RESORT_ID, name: RESORT_NAME };
+  return state.objects.find((o) => o.id === id) || null;
+}
+
+// ---------- загрузка ----------
+async function loadAll() {
+  state.workers = await DB.listWorkers();
+  state.objects = await DB.listObjects();
+  state.day = ensureDayShape(await DB.getDay(state.date));
+}
+
+// ---------- нормализация дня (на случай старых записей) ----------
+function ensureDayShape(day) {
+  if (!day.assignments) day.assignments = {};
+  if (!day.absent) day.absent = {};           // workerId -> true (красная отметка «не был»)
+  if (!day.workerComments) day.workerComments = {}; // workerId -> текст
+  if (day.comment === undefined) day.comment = "";
+  return day;
+}
+
+// ---------- сохранение назначений ----------
+async function setAssignment(workerId, objectId) {
+  const a = state.day.assignments;
+  if (objectId === null || a[workerId] === objectId) {
+    delete a[workerId];               // повторный тап = снять отметку
+  } else {
+    a[workerId] = objectId;           // один рабочий = один объект в день
+  }
+  // если отметили на объекте — снимаем красную «не был»
+  if (a[workerId] !== undefined) delete state.day.absent[workerId];
+  await DB.saveDay(state.day);
+}
+
+// Красная отметка «не был». Взаимоисключающе с назначением на объект.
+async function toggleAbsent(workerId) {
+  const abs = state.day.absent;
+  if (abs[workerId]) {
+    delete abs[workerId];
+  } else {
+    abs[workerId] = true;
+    delete state.day.assignments[workerId]; // снять объект, если был
+  }
+  await DB.saveDay(state.day);
+}
+
+async function setWorkerComment(workerId, text) {
+  const c = state.day.workerComments;
+  const v = (text || "").trim();
+  if (v) c[workerId] = v; else delete c[workerId];
+  await DB.saveDay(state.day);
+}
+
+async function setComment(text) {
+  state.day.comment = text;
+  await DB.saveDay(state.day);
+}
+
+// ---------- отрисовка ----------
+function h(tag, attrs = {}, ...children) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") el.className = v;
+    else if (k === "html") el.innerHTML = v;
+    else if (k.startsWith("on") && typeof v === "function") el.addEventListener(k.slice(2).toLowerCase(), v);
+    else if (v !== null && v !== undefined) el.setAttribute(k, v);
+  }
+  for (const c of children.flat()) {
+    if (c === null || c === undefined || c === false) continue;
+    el.append(c.nodeType ? c : document.createTextNode(String(c)));
+  }
+  return el;
+}
+
+function render() {
+  $app.replaceChildren();
+  if (state.view === "day") renderDay();
+  else if (state.view === "object") renderObject();
+  else if (state.view === "settings") renderSettings();
+  else if (state.view === "history") renderHistory();
+}
+
+// ---------- Главный экран дня ----------
+function renderDay() {
+  const day = state.day;
+  const assignments = day.assignments;
+
+  // Шапка с датой
+  const header = h("header", { class: "topbar" },
+    h("button", { class: "icon-btn", "aria-label": "Предыдущий день", onclick: async () => { state.date = shiftDate(state.date, -1); await refreshDay(); } }, "◀"),
+    h("div", { class: "date-wrap", onclick: () => { state.view = "history"; render(); } },
+      h("div", { class: "date-main" }, fmtDate(state.date)),
+      state.date === todayISO() ? h("div", { class: "date-badge" }, "сегодня") : null
+    ),
+    h("button", { class: "icon-btn", "aria-label": "Следующий день", onclick: async () => { state.date = shiftDate(state.date, 1); await refreshDay(); } }, "▶")
+  );
+
+  // Сводка
+  const assigned = Object.keys(assignments).length;
+  const resting = state.workers.filter((w) => assignments[w.id] === RESORT_ID).length;
+  const working = assigned - resting;
+  const absentCount = Object.keys(day.absent).length;
+  const unmarked = state.workers.filter((w) => w.active !== false).length - assigned - absentCount;
+
+  const summary = h("div", { class: "summary" },
+    chip("Работают", working, "work"),
+    chip("Отдыхают", resting, "rest"),
+    chip("Не были", absentCount, "absent"),
+    chip("Не отмечены", unmarked, "none")
+  );
+
+  const list = h("div", { class: "cards" });
+
+  // Блок объектов
+  const sectionObj = h("div", { class: "section-title" }, "Объекты");
+  for (const o of state.objects) {
+    if (o.active === false) continue;
+    const cnt = state.workers.filter((w) => assignments[w.id] === o.id).length;
+    list.append(objectCard(o.name, cnt, () => openObject(o.id)));
+  }
+  if (state.objects.length === 0) {
+    list.append(h("div", { class: "empty" }, "Объектов пока нет. Добавьте в настройках."));
+  }
+
+  // Блок "Отдых" — отдельно
+  const sectionRest = h("div", { class: "section-title" }, "Отдых");
+  const restCard = objectCard(RESORT_NAME, resting, () => openObject(RESORT_ID));
+  restCard.classList.add("card-rest");
+
+  // Блок "Не были" — красным
+  const absentWorkers = state.workers.filter((w) => day.absent[w.id]);
+  const sectionAbsent = h("div", { class: "section-title" }, "Не были");
+  const absentBox = h("div", { class: "absent-box" });
+  if (absentWorkers.length === 0) {
+    absentBox.append(h("div", { class: "absent-empty" }, "Отметок «не был» нет"));
+  } else {
+    for (const w of absentWorkers) {
+      absentBox.append(h("span", { class: "absent-tag" }, w.name));
+    }
+  }
+
+  // Блок "Комментарии по рабочим"
+  const workerComments = Object.entries(day.workerComments || {});
+  const sectionWC = h("div", { class: "section-title" }, "Комментарии по рабочим");
+  const wcBox = h("div", { class: "wc-box" });
+  if (workerComments.length === 0) {
+    wcBox.append(h("div", { class: "absent-empty" }, "Комментариев к рабочим нет"));
+  } else {
+    for (const [wid, text] of workerComments) {
+      const w = state.workers.find((x) => String(x.id) === String(wid));
+      wcBox.append(h("div", { class: "wc-row" },
+        h("span", { class: "wc-name" }, w ? w.name : "—"),
+        h("span", { class: "wc-text" }, text)
+      ));
+    }
+  }
+
+  // Комментарий к дню
+  const commentLabel = h("div", { class: "section-title" }, "Комментарий к дню");
+  const ta = h("textarea", {
+    class: "comment",
+    placeholder: "Например: плюсик был тут, с обеда, хорошо поработал…",
+    rows: "4",
+  });
+  ta.value = day.comment || "";
+  ta.addEventListener("change", () => setComment(ta.value));
+  ta.addEventListener("blur", () => setComment(ta.value));
+
+  const nav = h("nav", { class: "bottomnav" },
+    h("button", { class: "nav-btn active", onclick: () => {} }, navIcon("calendar"), "День"),
+    h("button", { class: "nav-btn", onclick: () => { state.view = "history"; render(); } }, navIcon("clock"), "История"),
+    h("button", { class: "nav-btn", onclick: () => { state.view = "settings"; render(); } }, navIcon("gear"), "Настройки")
+  );
+
+  $app.append(
+    header, summary, sectionObj, list, sectionRest, restCard,
+    sectionAbsent, absentBox, sectionWC, wcBox, commentLabel, ta, nav
+  );
+}
+
+function chip(label, value, kind) {
+  return h("div", { class: `chip chip-${kind}` },
+    h("span", { class: "chip-val" }, value),
+    h("span", { class: "chip-label" }, label)
+  );
+}
+
+function objectCard(name, count, onclick) {
+  return h("button", { class: "card", onclick },
+    h("span", { class: "card-name" }, name),
+    h("span", { class: "card-count" }, count)
+  );
+}
+
+function openObject(id) {
+  state.currentObjectId = id;
+  state.view = "object";
+  render();
+}
+
+async function refreshDay() {
+  state.day = ensureDayShape(await DB.getDay(state.date));
+  state.openCommentFor = null;
+  render();
+}
+
+// ---------- Экран объекта ----------
+function renderObject() {
+  const id = state.currentObjectId;
+  const obj = objById(id);
+  const assignments = state.day.assignments;
+  const onThis = state.workers.filter((w) => assignments[w.id] === id);
+  const elsewhere = state.workers.filter((w) => assignments[w.id] && assignments[w.id] !== id);
+
+  const header = h("header", { class: "topbar" },
+    h("button", { class: "icon-btn", onclick: () => { state.view = "day"; render(); } }, "◀"),
+    h("div", { class: "date-wrap" },
+      h("div", { class: "date-main" }, obj.name),
+      h("div", { class: "sub" }, `${fmtDate(state.date)} · отмечено ${onThis.length}`)
+    ),
+    h("span", { class: "spacer" })
+  );
+
+  const list = h("div", { class: "workers-list" });
+  const active = state.workers.filter((w) => w.active !== false);
+  if (active.length === 0) {
+    list.append(h("div", { class: "empty" }, "Рабочих нет. Добавьте в настройках."));
+  }
+  for (const w of active) {
+    const cur = assignments[w.id];
+    const here = cur === id;
+    const other = cur && cur !== id ? objById(cur) : null;
+    const absent = !!state.day.absent[w.id];
+    const hasComment = !!state.day.workerComments[w.id];
+
+    // строка "имя + статус + кнопка не был + комментарий"
+    const row = h("div", { class: `worker-row ${here ? "on" : ""} ${absent ? "absent" : ""}` });
+
+    const main = h("button", { class: "worker-main", onclick: async () => { await setAssignment(w.id, id); render(); } },
+      h("span", { class: "worker-name" }, w.name),
+      h("span", { class: "worker-state" },
+        here ? "✓ здесь" : (other ? `на «${other.name}»` : "")
+      )
+    );
+
+    const absentBtn = h("button", {
+      class: `absent-btn ${absent ? "active" : ""}`,
+      title: "Не был",
+      onclick: async (e) => { e.stopPropagation(); await toggleAbsent(w.id); render(); },
+    }, "✕");
+
+    const commentBtn = h("button", {
+      class: `comment-btn ${hasComment ? "active" : ""}`,
+      title: "Комментарий к рабочему",
+      onclick: (e) => { e.stopPropagation(); toggleWorkerComment(w.id, hasComment ? state.day.workerComments[w.id] : ""); },
+    }, "💬");
+
+    row.append(main, absentBtn, commentBtn);
+    list.append(row);
+
+    // раскрытое поле комментария
+    if (state.openCommentFor === w.id) {
+      const ta = h("textarea", {
+        class: "worker-comment",
+        placeholder: `Комментарий к «${w.name}»: с обеда, плюсик, сделал мало…`,
+        rows: "2",
+      });
+      ta.value = state.day.workerComments[w.id] || "";
+      const save = () => setWorkerComment(w.id, ta.value);
+      ta.addEventListener("blur", save);
+      ta.addEventListener("change", save);
+      const wrap = h("div", { class: "worker-comment-wrap" }, ta);
+      list.append(wrap);
+      setTimeout(() => ta.focus(), 0);
+    }
+  }
+
+  const hint = h("div", { class: "hint" }, "Тап по имени — отметить «здесь». ✕ — не был (красным). 💬 — комментарий к рабочему.");
+
+  $app.append(header, list, hint);
+}
+
+function toggleWorkerComment(workerId, initial) {
+  state.openCommentFor = state.openCommentFor === workerId ? null : workerId;
+  state.openCommentInitial = initial;
+  render();
+}
+
+// ---------- Настройки ----------
+function renderSettings() {
+  state.view = "settings";
+  const header = h("header", { class: "topbar" },
+    h("button", { class: "icon-btn", onclick: () => { state.view = "day"; render(); } }, "◀"),
+    h("div", { class: "date-wrap" }, h("div", { class: "date-main" }, "Настройки")),
+    h("span", { class: "spacer" })
+  );
+
+  const body = h("div", { class: "settings" });
+
+  // Рабочие
+  body.append(h("div", { class: "section-title" }, "Рабочие"));
+  const wInput = h("input", { class: "add-input", placeholder: "Имя рабочего", type: "text" });
+  const addWorkerBtn = h("button", { class: "add-btn", onclick: async () => {
+    const v = wInput.value.trim(); if (!v) return;
+    await DB.addWorker(v); wInput.value = ""; state.workers = await DB.listWorkers(); render();
+  } }, "+");
+  body.append(h("div", { class: "add-row" }, wInput, addWorkerBtn));
+
+  for (const w of state.workers) {
+    body.append(h("div", { class: "manage-row" },
+      h("span", { class: `manage-name ${w.active === false ? "muted" : ""}` }, w.name),
+      h("button", { class: "mini", onclick: async () => {
+        await DB.updateWorker(w.id, { active: w.active === false });
+        state.workers = await DB.listWorkers(); render();
+      } }, w.active === false ? "вкл" : "выкл"),
+      h("button", { class: "mini danger", onclick: async () => {
+        if (!confirm(`Удалить рабочего «${w.name}»?`)) return;
+        await DB.deleteWorker(w.id); state.workers = await DB.listWorkers(); render();
+      } }, "удал")
+    ));
+  }
+
+  // Объекты
+  body.append(h("div", { class: "section-title" }, "Объекты"));
+  const oInput = h("input", { class: "add-input", placeholder: "Название объекта", type: "text" });
+  const addObjBtn = h("button", { class: "add-btn", onclick: async () => {
+    const v = oInput.value.trim(); if (!v) return;
+    await DB.addObject(v); oInput.value = ""; state.objects = await DB.listObjects(); render();
+  } }, "+");
+  body.append(h("div", { class: "add-row" }, oInput, addObjBtn));
+
+  for (const o of state.objects) {
+    body.append(h("div", { class: "manage-row" },
+      h("span", { class: `manage-name ${o.active === false ? "muted" : ""}` }, o.name),
+      h("button", { class: "mini", onclick: async () => {
+        await DB.updateObject(o.id, { active: o.active === false });
+        state.objects = await DB.listObjects(); render();
+      } }, o.active === false ? "вкл" : "выкл"),
+      h("button", { class: "mini danger", onclick: async () => {
+        if (!confirm(`Удалить объект «${o.name}»?`)) return;
+        await DB.deleteObject(o.id); state.objects = await DB.listObjects(); render();
+      } }, "удал")
+    ));
+  }
+  body.append(h("div", { class: "section-title" }, "Отдых"));
+  body.append(h("div", { class: "hint" }, "«Отдых» — встроенный объект, он всегда есть на главном экране."));
+
+  // Данные
+  body.append(h("div", { class: "section-title" }, "Данные"));
+  body.append(h("div", { class: "add-row" },
+    h("button", { class: "wide-btn", onclick: exportData }, "Экспорт (бэкап)"),
+  ));
+  const fileInput = h("input", { type: "file", accept: ".json", style: "display:none" });
+  fileInput.addEventListener("change", () => importData(fileInput.files[0]));
+  body.append(h("div", { class: "add-row" },
+    h("button", { class: "wide-btn", onclick: () => fileInput.click() }, "Импорт из файла"),
+    fileInput
+  ));
+
+  $app.append(header, body);
+}
+
+async function exportData() {
+  const data = {
+    workers: await DB.listWorkers(),
+    objects: await DB.listObjects(),
+    days: await DB.listDays(),
+    exportedAt: new Date().toISOString(),
+  };
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = `uchet-backup-${todayISO()}.json`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+async function importData(file) {
+  if (!file) return;
+  const text = await file.text();
+  let data;
+  try { data = JSON.parse(text); } catch { alert("Не удалось прочитать файл."); return; }
+  if (!confirm("Импорт заменит текущие данные. Продолжить?")) return;
+  // Полная замена: очищаем и записываем
+  const db = await DB.open();
+  await new Promise((res, rej) => {
+    const t = db.transaction(["workers", "objects", "days"], "readwrite");
+    t.objectStore("workers").clear();
+    t.objectStore("objects").clear();
+    t.objectStore("days").clear();
+    t.oncomplete = res; t.onerror = () => rej(t.error);
+  });
+  for (const w of (data.workers || [])) await DB.addWorker(w.name);
+  for (const o of (data.objects || [])) await DB.addObject(o.name);
+  for (const d of (data.days || [])) await DB.saveDay(d);
+  state.workers = await DB.listWorkers();
+  state.objects = await DB.listObjects();
+  alert("Импорт выполнен.");
+  render();
+}
+
+// ---------- История ----------
+async function renderHistory() {
+  state.view = "history";
+  const days = await DB.listDays();
+  state.historyCache = days;
+
+  const header = h("header", { class: "topbar" },
+    h("button", { class: "icon-btn", onclick: () => { state.view = "day"; render(); } }, "◀"),
+    h("div", { class: "date-wrap" }, h("div", { class: "date-main" }, "История")),
+    h("span", { class: "spacer" })
+  );
+
+  const body = h("div", { class: "history" });
+  if (days.length === 0) {
+    body.append(h("div", { class: "empty" }, "Записей пока нет."));
+  }
+  for (const d of days) {
+    ensureDayShape(d);
+    const assigned = Object.keys(d.assignments || {}).length;
+    const rest = Object.values(d.assignments || {}).filter((v) => v === RESORT_ID).length;
+    const absent = Object.keys(d.absent || {}).length;
+    const wcCount = Object.keys(d.workerComments || {}).length;
+    const row = h("button", { class: "history-row", onclick: async () => {
+      state.date = d.date; await refreshDay();
+    } },
+      h("div", { class: "history-date" }, fmtDate(d.date)),
+      h("div", { class: "history-sum" },
+        `${assigned} отмечено · ${rest} отдых`,
+        absent ? h("span", { class: "history-absent" }, ` · ${absent} не был`) : null,
+        wcCount ? h("span", { class: "history-comment" }, ` · 💬 ${wcCount}`) : null,
+        d.comment ? h("span", { class: "history-comment" }, ` · ${d.comment.slice(0, 40)}`) : null
+      )
+    );
+    body.append(row);
+  }
+
+  $app.append(header, body);
+}
+
+// ---------- иконки ----------
+function navIcon(kind) {
+  const span = h("span", { class: "nav-icon" });
+  const paths = {
+    calendar: "M7 2v2M17 2v2M3 7h18M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z",
+    clock: "M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z",
+    gear: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-2.82 1.17V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 6.8 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 2.6 15a1.65 1.65 0 0 0-1.51-1H1a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 2.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 2.6 1.65 1.65 0 0 0 10 1.09V1a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 21.4 9c.14.36.4.68.72.91H23a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z",
+  };
+  span.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[kind]}"/></svg>`;
+  return span;
+}
+
+// ---------- старт ----------
+(async function start() {
+  await DB.open();
+  // При первом запуске создаём демо-данные, чтобы было понятно, как пользоваться
+  const workers = await DB.listWorkers();
+  const objects = await DB.listObjects();
+  const meta = await (async () => {
+    const db = await DB.open();
+    const s = db.transaction("meta", "readonly").objectStore("meta");
+    return new Promise((res) => { const r = s.get("seeded"); r.onsuccess = () => res(r.result); r.onerror = () => res(null); });
+  })();
+
+  if (!meta && workers.length === 0 && objects.length === 0) {
+    await DB.addWorker("Иван Петров");
+    await DB.addWorker("Сергей Смирнов");
+    await DB.addWorker("Алексей Кузнецов");
+    await DB.addObject("Объект №1");
+    await DB.addObject("Объект №2");
+    const db = await DB.open();
+    const s = db.transaction("meta", "readwrite").objectStore("meta");
+    s.put({ key: "seeded", value: true });
+  }
+
+  await loadAll();
+  render();
+
+  // Service worker для офлайн-работы (путь относительно страницы — работает и в подпапке GitHub Pages)
+  if ("serviceWorker" in navigator) {
+    const swUrl = new URL("sw.js", document.baseURI).href;
+    navigator.serviceWorker.register(swUrl).catch(() => {});
+  }
+})();
