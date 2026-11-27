@@ -10,7 +10,7 @@
 
 const Cloud = (() => {
   const LOCAL_DB = "uchet_vyhodov";       // те же хранилища, что у DB
-  const LOCAL_VER = 1;
+  const LOCAL_VER = 2;                    // v2: добавлено хранилище очереди синхронизации
   const QUEUE_STORE = "sync_queue_c";     // отдельное хранилище под очередь
 
   let cfg = window.APP_CONFIG || {};

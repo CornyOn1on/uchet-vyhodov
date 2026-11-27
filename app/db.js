@@ -1,7 +1,7 @@
 // db.js — хранилище на телефоне (IndexedDB). Всё работает офлайн.
 const DB = (() => {
   const DB_NAME = "uchet_vyhodov";
-  const DB_VERSION = 1;
+  const DB_VERSION = 2;
 
   let _db = null;
 
@@ -25,6 +25,9 @@ const DB = (() => {
         }
         if (!db.objectStoreNames.contains("meta")) {
           db.createObjectStore("meta", { keyPath: "key" });
+        }
+        if (!db.objectStoreNames.contains("sync_queue_c")) {
+          db.createObjectStore("sync_queue_c", { keyPath: "id", autoIncrement: true });
         }
       };
 
