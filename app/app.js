@@ -11,6 +11,8 @@ const state = {
   currentObjectId: null,
   historyCache: null,
   openCommentFor: null,   // id рабочего, у которого раскрыт комментарий
+  returnTo: null,         // куда возвращаться с экрана дня: "day" | "history"
+  calendar: null,         // { y, m } открытый месяц календаря
 };
 
 const $app = document.getElementById("app");
@@ -123,15 +125,34 @@ function render() {
 function renderDay() {
   const day = state.day;
   const assignments = day.assignments;
+  const fromHistory = state.returnTo === "history";
 
   // Шапка с датой
   const header = h("header", { class: "topbar" },
-    h("button", { class: "icon-btn", "aria-label": "Предыдущий день", onclick: async () => { state.date = shiftDate(state.date, -1); await refreshDay(); } }, "◀"),
-    h("div", { class: "date-wrap", onclick: () => { state.view = "history"; render(); } },
+    h("button", {
+      class: "icon-btn",
+      "aria-label": fromHistory ? "Назад к истории" : "Предыдущий день",
+      onclick: async () => {
+        if (fromHistory) { state.returnTo = null; state.view = "history"; render(); }
+        else { state.date = shiftDate(state.date, -1); await refreshDay(); }
+      },
+    }, "◀"),
+    h("div", { class: "date-wrap", onclick: () => openCalendar(state.date) },
       h("div", { class: "date-main" }, fmtDate(state.date)),
-      state.date === todayISO() ? h("div", { class: "date-badge" }, "сегодня") : null
+      state.date === todayISO()
+        ? h("div", { class: "date-badge" }, "сегодня")
+        : (fromHistory ? h("div", { class: "date-badge back" }, "← из истории") : null)
     ),
-    h("button", { class: "icon-btn", "aria-label": "Следующий день", onclick: async () => { state.date = shiftDate(state.date, 1); await refreshDay(); } }, "▶")
+    h("button", {
+      class: "icon-btn",
+      "aria-label": "Следующий день",
+      onclick: async () => { state.returnTo = null; state.date = shiftDate(state.date, 1); await refreshDay(); },
+    }, "▶"),
+    h("button", {
+      class: "icon-btn cal-btn",
+      "aria-label": "Календарь",
+      onclick: () => openCalendar(state.date),
+    }, navIcon("calendar"))
   );
 
   // Сводка
@@ -198,7 +219,7 @@ function renderDay() {
   const commentLabel = h("div", { class: "section-title" }, "Комментарий к дню");
   const ta = h("textarea", {
     class: "comment",
-    placeholder: "Например: плюсик был тут, с обеда, хорошо поработал…",
+    placeholder: "",
     rows: "4",
   });
   ta.value = day.comment || "";
@@ -206,7 +227,7 @@ function renderDay() {
   ta.addEventListener("blur", () => setComment(ta.value));
 
   const nav = h("nav", { class: "bottomnav" },
-    h("button", { class: "nav-btn active", onclick: () => {} }, navIcon("calendar"), "День"),
+    h("button", { class: "nav-btn active", onclick: () => { state.returnTo = null; state.view = "day"; state.date = todayISO(); refreshDay(); } }, navIcon("calendar"), "День"),
     h("button", { class: "nav-btn", onclick: () => { state.view = "history"; render(); } }, navIcon("clock"), "История"),
     h("button", { class: "nav-btn", onclick: () => { state.view = "settings"; render(); } }, navIcon("gear"), "Настройки")
   );
@@ -241,6 +262,101 @@ async function refreshDay() {
   state.day = ensureDayShape(await DB.getDay(state.date));
   state.openCommentFor = null;
   render();
+}
+
+// ---------- Календарь ----------
+function parseISO(iso) {
+  const [y, m, d] = iso.split("-").map(Number);
+  return { y, m: m - 1, d };
+}
+
+function openCalendar(iso) {
+  const { y, m } = parseISO(iso || state.date);
+  state.calendar = { y, m };
+  renderCalendar();
+}
+
+function closeCalendar() {
+  const modal = document.querySelector(".cal-overlay");
+  if (modal) modal.remove();
+}
+
+async function renderCalendar() {
+  closeCalendar();
+  const { y, m } = state.calendar;
+  const monthNames = ["Январь", "Февраль", "Март", "Апрель", "Май", "Июнь",
+    "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"];
+  const weekdays = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
+
+  const first = new Date(y, m, 1);
+  const daysInMonth = new Date(y, m + 1, 0).getDate();
+  // день недели первого числа (0=вс → сделаем 0=пн)
+  let startWd = first.getDay() - 1;
+  if (startWd < 0) startWd = 6;
+
+  // дни, где есть записи (для подсветки) — из истории
+  let daysWithData = new Set();
+  try {
+    const all = await DB.listDays();
+    daysWithData = new Set(all.filter((d) => {
+      const a = Object.keys(d.assignments || {}).length;
+      const ab = Object.keys(d.absent || {}).length;
+      const c = (d.comment || "").trim().length;
+      const wc = Object.keys(d.workerComments || {}).length;
+      return a > 0 || ab > 0 || c > 0 || wc > 0;
+    }).map((d) => d.date));
+  } catch {}
+
+  const grid = h("div", { class: "cal-grid" });
+  for (const wd of weekdays) grid.append(h("div", { class: "cal-wd" }, wd));
+  for (let i = 0; i < startWd; i++) grid.append(h("div", { class: "cal-empty" }));
+
+  const todayStr = todayISO();
+  for (let day = 1; day <= daysInMonth; day++) {
+    const iso = `${y}-${String(m + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+    const cls = ["cal-day"];
+    if (iso === todayStr) cls.push("today");
+    if (iso === state.date) cls.push("selected");
+    if (daysWithData.has(iso)) cls.push("has-data");
+    const cell = h("button", { class: cls.join(" "), onclick: async () => {
+      closeCalendar();
+      if (state.view === "history") { state.returnTo = "history"; }
+      state.date = iso;
+      state.view = "day";
+      await refreshDay();
+    } }, String(day));
+    grid.append(cell);
+  }
+
+  const overlay = h("div", { class: "cal-overlay", onclick: (e) => { if (e.target.classList.contains("cal-overlay")) closeCalendar(); } });
+  const sheet = h("div", { class: "cal-sheet" },
+    h("div", { class: "cal-head" },
+      h("button", { class: "cal-nav", onclick: () => { state.calendar = shiftMonth(state.calendar, -1); renderCalendar(); } }, "◀"),
+      h("div", { class: "cal-title" }, `${monthNames[m]} ${y}`),
+      h("button", { class: "cal-nav", onclick: () => { state.calendar = shiftMonth(state.calendar, 1); renderCalendar(); } }, "▶")
+    ),
+    grid,
+    h("div", { class: "cal-actions" },
+      h("button", { class: "cal-today", onclick: async () => {
+        closeCalendar();
+        state.returnTo = null;
+        state.date = todayISO();
+        state.view = "day";
+        await refreshDay();
+      } }, "Сегодня"),
+      h("button", { class: "cal-close", onclick: closeCalendar }, "Закрыть")
+    )
+  );
+  overlay.append(sheet);
+  document.body.append(overlay);
+}
+
+function shiftMonth(cal, delta) {
+  let { y, m } = cal;
+  m += delta;
+  if (m < 0) { m = 11; y -= 1; }
+  if (m > 11) { m = 0; y += 1; }
+  return { y, m };
 }
 
 // ---------- Экран объекта ----------
@@ -301,7 +417,7 @@ function renderObject() {
     if (state.openCommentFor === w.id) {
       const ta = h("textarea", {
         class: "worker-comment",
-        placeholder: `Комментарий к «${w.name}»: с обеда, плюсик, сделал мало…`,
+        placeholder: "",
         rows: "2",
       });
       ta.value = state.day.workerComments[w.id] || "";
@@ -447,7 +563,11 @@ async function renderHistory() {
   const header = h("header", { class: "topbar" },
     h("button", { class: "icon-btn", onclick: () => { state.view = "day"; render(); } }, "◀"),
     h("div", { class: "date-wrap" }, h("div", { class: "date-main" }, "История")),
-    h("span", { class: "spacer" })
+    h("button", {
+      class: "icon-btn cal-btn",
+      "aria-label": "Календарь",
+      onclick: () => openCalendar(state.date),
+    }, navIcon("calendar"))
   );
 
   const body = h("div", { class: "history" });
@@ -461,7 +581,10 @@ async function renderHistory() {
     const absent = Object.keys(d.absent || {}).length;
     const wcCount = Object.keys(d.workerComments || {}).length;
     const row = h("button", { class: "history-row", onclick: async () => {
-      state.date = d.date; await refreshDay();
+      state.returnTo = "history";
+      state.date = d.date;
+      state.view = "day";
+      await refreshDay();
     } },
       h("div", { class: "history-date" }, fmtDate(d.date)),
       h("div", { class: "history-sum" },
