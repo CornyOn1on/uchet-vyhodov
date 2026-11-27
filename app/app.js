@@ -63,6 +63,16 @@ function ensureDayShape(day) {
 }
 
 // ---------- сохранение назначений ----------
+// В облачном режиме сохраняем точечно (applyMark), чтобы два пользователя
+// не затирали правки друг друга. В локальном — просто saveDay.
+async function persistMark(field, workerId, value) {
+  if (Store.applyMark) {
+    await Store.applyMark(state.day.date, field, workerId, value === undefined ? null : value);
+  } else {
+    await Store.saveDay(state.day);
+  }
+}
+
 async function setAssignment(workerId, objectId) {
   const a = state.day.assignments;
   if (objectId === null || a[workerId] === objectId) {
@@ -70,33 +80,37 @@ async function setAssignment(workerId, objectId) {
   } else {
     a[workerId] = objectId;           // один рабочий = один объект в день
   }
-  // если отметили на объекте — снимаем красную «не был»
+  const removedAbsent = !!state.day.absent[workerId];
   if (a[workerId] !== undefined) delete state.day.absent[workerId];
-  await Store.saveDay(state.day);
+  await persistMark("a", workerId, a[workerId]);
+  if (removedAbsent) await persistMark("b", workerId, null);
 }
 
 // Красная отметка «не был». Взаимоисключающе с назначением на объект.
 async function toggleAbsent(workerId) {
   const abs = state.day.absent;
+  const removedAssign = state.day.assignments[workerId] !== undefined;
   if (abs[workerId]) {
     delete abs[workerId];
   } else {
     abs[workerId] = true;
     delete state.day.assignments[workerId]; // снять объект, если был
   }
-  await Store.saveDay(state.day);
+  await persistMark("b", workerId, abs[workerId] ? true : null);
+  if (removedAssign) await persistMark("a", workerId, null);
 }
 
 async function setWorkerComment(workerId, text) {
   const c = state.day.workerComments;
   const v = (text || "").trim();
   if (v) c[workerId] = v; else delete c[workerId];
-  await Store.saveDay(state.day);
+  await persistMark("c", workerId, v || null);
 }
 
 async function setComment(text) {
   state.day.comment = text;
-  await Store.saveDay(state.day);
+  if (Store.saveComment) await Store.saveComment(state.day.date, text);
+  else await Store.saveDay(state.day);
 }
 
 // ---------- отрисовка ----------

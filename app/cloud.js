@@ -206,6 +206,8 @@ const Cloud = (() => {
     const d = await localGet("days", date);
     return d || { date, assignments: {}, absent: {}, workerComments: {}, comment: "" };
   }
+
+  // Сохранить весь день (используется при импорте). Для обычных правок — applyMark.
   async function saveDay(day) {
     await localPut("days", day);
     await queueOp({
@@ -219,6 +221,45 @@ const Cloud = (() => {
     sync();
     return day;
   }
+
+  // Точечная правка одной отметки — не затирает правки других пользователей.
+  // field: "a" = assignments, "b" = absent, "c" = workerComments.
+  // value: строка/true; null — удалить отметку.
+  async function applyMark(date, field, key, value) {
+    const d = await getDay(date);
+    const mapKey = field === "a" ? "assignments" : field === "b" ? "absent" : "workerComments";
+    if (!d[mapKey]) d[mapKey] = {};
+    if (value === null || value === undefined) delete d[mapKey][key];
+    else d[mapKey][key] = value;
+    await localPut("days", d);
+    await queueOp({
+      path: "rpc/apply_day_patch",
+      init: {
+        method: "POST",
+        body: JSON.stringify({ a: date, f: field, k: String(key), v: value === undefined ? null : value }),
+      },
+    });
+    sync();
+    return d;
+  }
+
+  // Общий комментарий к дню — прямой точечный апдейт поля comment.
+  async function saveComment(date, text) {
+    const d = await getDay(date);
+    d.comment = text || "";
+    await localPut("days", d);
+    await queueOp({
+      path: "days",
+      init: {
+        method: "POST",
+        headers: { "Prefer": "resolution=merge-duplicates" },
+        body: JSON.stringify({ date, comment: text || "" }),
+      },
+    });
+    sync();
+    return d;
+  }
+
   async function listDays() {
     const all = await localAll("days");
     return all.sort((a, b) => b.date.localeCompare(a.date));
@@ -259,7 +300,7 @@ const Cloud = (() => {
     isConfigured, openLocal,
     listWorkers, addWorker, updateWorker, deleteWorker,
     listObjects, addObject, updateObject, deleteObject,
-    getDay, saveDay, listDays, clearAll,
+    getDay, saveDay, listDays, clearAll, applyMark, saveComment,
     pullAll, flushQueue, setSession, getUserId, logout,
     _localAll: localAll,
   };
