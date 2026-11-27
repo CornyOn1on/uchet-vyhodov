@@ -3,7 +3,7 @@ const RESORT_ID = "resort"; // виртуальный объект "Отдых"
 const RESORT_NAME = "Отдых";
 
 const state = {
-  view: "day",            // day | object | settings | history
+  view: "day",            // day | object | settings | history | workers | worker
   date: todayISO(),
   workers: [],
   objects: [],
@@ -13,6 +13,7 @@ const state = {
   openCommentFor: null,   // id рабочего, у которого раскрыт комментарий
   returnTo: null,         // куда возвращаться с экрана дня: "day" | "history"
   calendar: null,         // { y, m } открытый месяц календаря
+  currentWorkerId: null,  // открытая карточка рабочего
 };
 
 const $app = document.getElementById("app");
@@ -40,8 +41,9 @@ function shiftDate(iso, days) {
 }
 
 function objById(id) {
+  if (id === undefined || id === null) return null;
   if (id === RESORT_ID) return { id: RESORT_ID, name: RESORT_NAME };
-  return state.objects.find((o) => o.id === id) || null;
+  return state.objects.find((o) => String(o.id) === String(id)) || null;
 }
 
 // ---------- загрузка ----------
@@ -119,6 +121,8 @@ function render() {
   else if (state.view === "object") renderObject();
   else if (state.view === "settings") renderSettings();
   else if (state.view === "history") renderHistory();
+  else if (state.view === "workers") renderWorkers();
+  else if (state.view === "worker") renderWorker();
 }
 
 // ---------- Главный экран дня ----------
@@ -226,15 +230,25 @@ function renderDay() {
   ta.addEventListener("change", () => setComment(ta.value));
   ta.addEventListener("blur", () => setComment(ta.value));
 
-  const nav = h("nav", { class: "bottomnav" },
-    h("button", { class: "nav-btn active", onclick: () => { state.returnTo = null; state.view = "day"; state.date = todayISO(); refreshDay(); } }, navIcon("calendar"), "День"),
-    h("button", { class: "nav-btn", onclick: () => { state.view = "history"; render(); } }, navIcon("clock"), "История"),
-    h("button", { class: "nav-btn", onclick: () => { state.view = "settings"; render(); } }, navIcon("gear"), "Настройки")
-  );
-
   $app.append(
     header, summary, sectionObj, list, sectionRest, restCard,
-    sectionAbsent, absentBox, sectionWC, wcBox, commentLabel, ta, nav
+    sectionAbsent, absentBox, sectionWC, wcBox, commentLabel, ta, bottomNav("day")
+  );
+}
+
+// ---------- Нижняя навигация ----------
+function bottomNav(active) {
+  const items = [
+    { key: "day", label: "День", icon: "calendar", on: () => { state.returnTo = null; state.date = todayISO(); state.view = "day"; refreshDay(); } },
+    { key: "history", label: "История", icon: "clock", on: () => { state.returnTo = null; state.view = "history"; render(); } },
+    { key: "workers", label: "Рабочие", icon: "users", on: () => { state.view = "workers"; render(); } },
+    { key: "settings", label: "Настройки", icon: "gear", on: () => { state.view = "settings"; render(); } },
+  ];
+  return h("nav", { class: "bottomnav" },
+    ...items.map((it) => h("button", {
+      class: `nav-btn ${active === it.key ? "active" : ""}`,
+      onclick: it.on,
+    }, navIcon(it.icon), it.label))
   );
 }
 
@@ -512,7 +526,7 @@ function renderSettings() {
     fileInput
   ));
 
-  $app.append(header, body);
+  $app.append(header, body, bottomNav("settings"));
 }
 
 async function exportData() {
@@ -597,7 +611,108 @@ async function renderHistory() {
     body.append(row);
   }
 
-  $app.append(header, body);
+  $app.append(header, body, bottomNav("history"));
+}
+
+// ---------- Экран «Рабочие» ----------
+function renderWorkers() {
+  state.view = "workers";
+  const header = h("header", { class: "topbar" },
+    h("div", { class: "date-wrap" }, h("div", { class: "date-main" }, "Рабочие")),
+    h("span", { class: "spacer" })
+  );
+
+  const body = h("div", { class: "workers-tab" });
+  const active = state.workers.filter((w) => w.active !== false);
+  if (active.length === 0) {
+    body.append(h("div", { class: "empty" }, "Рабочих нет. Добавьте в настройках."));
+  }
+  for (const w of active) {
+    body.append(h("button", {
+      class: "worker-tab-row",
+      onclick: () => { state.currentWorkerId = w.id; state.view = "worker"; render(); },
+    },
+      h("span", { class: "wt-avatar" }, initials(w.name)),
+      h("span", { class: "wt-name" }, w.name),
+      h("span", { class: "wt-arrow" }, "›")
+    ));
+  }
+
+  $app.append(header, body, bottomNav("workers"));
+}
+
+function initials(name) {
+  const parts = (name || "").trim().split(/\s+/);
+  return parts.slice(0, 2).map((p) => p[0] ? p[0].toUpperCase() : "").join("") || "?";
+}
+
+// ---------- Карточка рабочего ----------
+async function renderWorker() {
+  state.view = "worker";
+  const id = state.currentWorkerId;
+  const worker = state.workers.find((w) => w.id === id);
+  if (!worker) { state.view = "workers"; render(); return; }
+
+  // собираем все дни, где рабочий упомянут
+  const days = await DB.listDays();
+  const entries = [];
+  let statWork = 0, statRest = 0, statAbsent = 0;
+  for (const d of days) {
+    ensureDayShape(d);
+    const wid = String(id);
+    const assignedTo = d.assignments[wid];
+    const isAbsent = !!d.absent[wid];
+    const comment = d.workerComments[wid];
+    if (assignedTo === undefined && !isAbsent && !comment) continue;
+    const obj = assignedTo === undefined ? null : objById(assignedTo);
+    if (isAbsent) statAbsent++;
+    else if (assignedTo === RESORT_ID) statRest++;
+    else if (assignedTo !== undefined) statWork++;
+    entries.push({ date: d.date, obj, isAbsent, comment: comment || "" });
+  }
+
+  const header = h("header", { class: "topbar" },
+    h("button", { class: "icon-btn", onclick: () => { state.view = "workers"; render(); } }, "◀"),
+    h("div", { class: "date-wrap" },
+      h("div", { class: "date-main" }, worker.name),
+      h("div", { class: "sub" }, `Записей: ${entries.length}`)
+    ),
+    h("span", { class: "spacer" })
+  );
+
+  const summary = h("div", { class: "summary" },
+    chip("Работал", statWork, "work"),
+    chip("Отдыхал", statRest, "rest"),
+    chip("Не был", statAbsent, "absent")
+  );
+
+  const timeline = h("div", { class: "timeline" });
+  if (entries.length === 0) {
+    timeline.append(h("div", { class: "empty" }, "Пока нет записей по этому рабочему."));
+  }
+  for (const e of entries) {
+    let statusText, statusClass;
+    if (e.isAbsent) { statusText = "Не был"; statusClass = "absent"; }
+    else if (e.obj && e.obj.id === RESORT_ID) { statusText = "Отдых"; statusClass = "rest"; }
+    else if (e.obj) { statusText = e.obj.name; statusClass = "work"; }
+    else { statusText = "—"; statusClass = "none"; }
+
+    timeline.append(h("button", {
+      class: "tl-row",
+      onclick: async () => { state.returnTo = null; state.date = e.date; state.view = "day"; await refreshDay(); },
+    },
+      h("div", { class: "tl-dot " + statusClass }),
+      h("div", { class: "tl-body" },
+        h("div", { class: "tl-top" },
+          h("span", { class: "tl-date" }, fmtDate(e.date)),
+          h("span", { class: "tl-status " + statusClass }, statusText)
+        ),
+        e.comment ? h("div", { class: "tl-comment" }, "💬 " + e.comment) : null
+      )
+    ));
+  }
+
+  $app.append(header, summary, timeline, bottomNav("workers"));
 }
 
 // ---------- иконки ----------
@@ -606,6 +721,7 @@ function navIcon(kind) {
   const paths = {
     calendar: "M7 2v2M17 2v2M3 7h18M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z",
     clock: "M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z",
+    users: "M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75",
     gear: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-2.82 1.17V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 6.8 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 2.6 15a1.65 1.65 0 0 0-1.51-1H1a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 2.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 2.6 1.65 1.65 0 0 0 10 1.09V1a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 21.4 9c.14.36.4.68.72.91H23a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z",
   };
   span.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[kind]}"/></svg>`;

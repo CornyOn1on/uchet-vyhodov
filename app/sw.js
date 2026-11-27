@@ -1,5 +1,5 @@
 // sw.js — service worker: кэшируем приложение для работы офлайн.
-const CACHE = "uchet-v3";
+const CACHE = "uchet-v4";
 const ASSETS = [
   "./",
   "./index.html",
