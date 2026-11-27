@@ -14,6 +14,7 @@ const state = {
   returnTo: null,         // куда возвращаться с экрана дня: "day" | "history"
   calendar: null,         // { y, m } открытый месяц календаря
   currentWorkerId: null,  // открытая карточка рабочего
+  editing: null,          // { kind: "worker"|"object", id } — редактируемое имя в настройках
 };
 
 const $app = document.getElementById("app");
@@ -471,6 +472,42 @@ function toggleWorkerComment(workerId, initial) {
 }
 
 // ---------- Настройки ----------
+// Строка управления: имя (тап — редактировать), вкл/выкл, удалить.
+function manageRow({ kind, id, name, active, onToggle, onRename, onDelete }) {
+  const isEditing = state.editing && state.editing.kind === kind && String(state.editing.id) === String(id);
+
+  if (isEditing) {
+    const input = h("input", { class: "add-input edit-input", type: "text", value: name });
+    const save = async () => {
+      const v = input.value.trim();
+      state.editing = null;
+      if (v && v !== name) await onRename(v);
+      else render();
+    };
+    const cancel = () => { state.editing = null; render(); };
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") save();
+      if (e.key === "Escape") cancel();
+    });
+    setTimeout(() => { input.focus(); input.select(); }, 0);
+    return h("div", { class: "manage-row editing" },
+      input,
+      h("button", { class: "mini ok", onclick: save }, "ок"),
+      h("button", { class: "mini", onclick: cancel }, "отмена")
+    );
+  }
+
+  return h("div", { class: "manage-row" },
+    h("button", {
+      class: `manage-name ${active === false ? "muted" : ""}`,
+      title: "Переименовать",
+      onclick: () => { state.editing = { kind, id }; render(); },
+    }, name, h("span", { class: "edit-pencil" }, "✎")),
+    h("button", { class: "mini", onclick: onToggle }, active === false ? "вкл" : "выкл"),
+    h("button", { class: "mini danger", onclick: onDelete }, "удал")
+  );
+}
+
 function renderSettings() {
   state.view = "settings";
   const header = h("header", { class: "topbar" },
@@ -491,17 +528,12 @@ function renderSettings() {
   body.append(h("div", { class: "add-row" }, wInput, addWorkerBtn));
 
   for (const w of state.workers) {
-    body.append(h("div", { class: "manage-row" },
-      h("span", { class: `manage-name ${w.active === false ? "muted" : ""}` }, w.name),
-      h("button", { class: "mini", onclick: async () => {
-        await Store.updateWorker(w.id, { active: w.active === false });
-        state.workers = await Store.listWorkers(); render();
-      } }, w.active === false ? "вкл" : "выкл"),
-      h("button", { class: "mini danger", onclick: async () => {
-        if (!confirm(`Удалить рабочего «${w.name}»?`)) return;
-        await Store.deleteWorker(w.id); state.workers = await Store.listWorkers(); render();
-      } }, "удал")
-    ));
+    body.append(manageRow({
+      kind: "worker", id: w.id, name: w.name, active: w.active,
+      onToggle: async () => { await Store.updateWorker(w.id, { active: w.active === false }); state.workers = await Store.listWorkers(); render(); },
+      onRename: async (newName) => { await Store.updateWorker(w.id, { name: newName }); state.workers = await Store.listWorkers(); render(); },
+      onDelete: async () => { if (!confirm(`Удалить рабочего «${w.name}»?`)) return; await Store.deleteWorker(w.id); state.workers = await Store.listWorkers(); render(); },
+    }));
   }
 
   // Объекты
@@ -514,17 +546,12 @@ function renderSettings() {
   body.append(h("div", { class: "add-row" }, oInput, addObjBtn));
 
   for (const o of state.objects) {
-    body.append(h("div", { class: "manage-row" },
-      h("span", { class: `manage-name ${o.active === false ? "muted" : ""}` }, o.name),
-      h("button", { class: "mini", onclick: async () => {
-        await Store.updateObject(o.id, { active: o.active === false });
-        state.objects = await Store.listObjects(); render();
-      } }, o.active === false ? "вкл" : "выкл"),
-      h("button", { class: "mini danger", onclick: async () => {
-        if (!confirm(`Удалить объект «${o.name}»?`)) return;
-        await Store.deleteObject(o.id); state.objects = await Store.listObjects(); render();
-      } }, "удал")
-    ));
+    body.append(manageRow({
+      kind: "object", id: o.id, name: o.name, active: o.active,
+      onToggle: async () => { await Store.updateObject(o.id, { active: o.active === false }); state.objects = await Store.listObjects(); render(); },
+      onRename: async (newName) => { await Store.updateObject(o.id, { name: newName }); state.objects = await Store.listObjects(); render(); },
+      onDelete: async () => { if (!confirm(`Удалить объект «${o.name}»?`)) return; await Store.deleteObject(o.id); state.objects = await Store.listObjects(); render(); },
+    }));
   }
   body.append(h("div", { class: "section-title" }, "Отдых"));
   body.append(h("div", { class: "hint" }, "«Отдых» — встроенный объект, он всегда есть на главном экране."));
