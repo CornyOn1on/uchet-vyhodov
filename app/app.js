@@ -190,6 +190,7 @@ function renderDay() {
   const sectionRest = h("div", { class: "section-title" }, "Отдых");
   const restCard = objectCard(RESORT_NAME, resting, () => openObject(RESORT_ID));
   restCard.classList.add("card-rest");
+  const restWrap = h("div", { class: "cards" }, restCard);
 
   // Блок "Не были" — красным
   const absentWorkers = state.workers.filter((w) => day.absent[w.id]);
@@ -231,7 +232,7 @@ function renderDay() {
   ta.addEventListener("blur", () => setComment(ta.value));
 
   $app.append(
-    header, summary, sectionObj, list, sectionRest, restCard,
+    header, summary, sectionObj, list, sectionRest, restWrap,
     sectionAbsent, absentBox, sectionWC, wcBox, commentLabel, ta, bottomNav("day")
   );
 }
