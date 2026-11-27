@@ -122,10 +122,21 @@ const DB = (() => {
     return all.sort((a, b) => b.date.localeCompare(a.date));
   }
 
+  async function clearAll() {
+    const db = await open();
+    await new Promise((res, rej) => {
+      const t = db.transaction(["workers", "objects", "days"], "readwrite");
+      t.objectStore("workers").clear();
+      t.objectStore("objects").clear();
+      t.objectStore("days").clear();
+      t.oncomplete = res; t.onerror = () => rej(t.error);
+    });
+  }
+
   return {
     open,
     listWorkers, addWorker, updateWorker, deleteWorker,
     listObjects, addObject, updateObject, deleteObject,
-    getDay, saveDay, listDays,
+    getDay, saveDay, listDays, clearAll,
   };
 })();

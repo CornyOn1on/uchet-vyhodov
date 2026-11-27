@@ -582,3 +582,49 @@ html, body {
 }
 
 button { font-family: inherit; }
+
+/* ---- Экран входа ---- */
+.login-screen {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+.login-box {
+  width: 100%;
+  max-width: 380px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  padding: 28px 22px;
+}
+.login-logo { display: flex; justify-content: center; margin-bottom: 4px; }
+.login-icon {
+  width: 64px; height: 64px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--accent);
+  border-radius: 18px;
+  color: #fff;
+}
+.login-icon svg { width: 32px; height: 32px; }
+.login-title { text-align: center; font-size: 22px; font-weight: 700; }
+.login-sub { text-align: center; font-size: 13px; color: var(--muted); margin-bottom: 8px; }
+.login-error { color: var(--danger); font-size: 14px; min-height: 18px; text-align: center; }
+.login-btn {
+  min-height: 50px;
+  background: var(--accent);
+  border: none;
+  border-radius: 12px;
+  color: #fff;
+  font-size: 17px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.login-btn:disabled { opacity: 0.6; }
+.wide-btn.danger { color: var(--danger); border-color: rgba(248, 81, 73, 0.4); }

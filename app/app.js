@@ -1,4 +1,4 @@
-// app.js — интерфейс ежедневника учёта выходов.
+﻿// app.js — интерфейс ежедневника учёта выходов.
 const RESORT_ID = "resort"; // виртуальный объект "Отдых"
 const RESORT_NAME = "Отдых";
 
@@ -48,9 +48,9 @@ function objById(id) {
 
 // ---------- загрузка ----------
 async function loadAll() {
-  state.workers = await DB.listWorkers();
-  state.objects = await DB.listObjects();
-  state.day = ensureDayShape(await DB.getDay(state.date));
+  state.workers = await Store.listWorkers();
+  state.objects = await Store.listObjects();
+  state.day = ensureDayShape(await Store.getDay(state.date));
 }
 
 // ---------- нормализация дня (на случай старых записей) ----------
@@ -72,7 +72,7 @@ async function setAssignment(workerId, objectId) {
   }
   // если отметили на объекте — снимаем красную «не был»
   if (a[workerId] !== undefined) delete state.day.absent[workerId];
-  await DB.saveDay(state.day);
+  await Store.saveDay(state.day);
 }
 
 // Красная отметка «не был». Взаимоисключающе с назначением на объект.
@@ -84,19 +84,19 @@ async function toggleAbsent(workerId) {
     abs[workerId] = true;
     delete state.day.assignments[workerId]; // снять объект, если был
   }
-  await DB.saveDay(state.day);
+  await Store.saveDay(state.day);
 }
 
 async function setWorkerComment(workerId, text) {
   const c = state.day.workerComments;
   const v = (text || "").trim();
   if (v) c[workerId] = v; else delete c[workerId];
-  await DB.saveDay(state.day);
+  await Store.saveDay(state.day);
 }
 
 async function setComment(text) {
   state.day.comment = text;
-  await DB.saveDay(state.day);
+  await Store.saveDay(state.day);
 }
 
 // ---------- отрисовка ----------
@@ -274,7 +274,7 @@ function openObject(id) {
 }
 
 async function refreshDay() {
-  state.day = ensureDayShape(await DB.getDay(state.date));
+  state.day = ensureDayShape(await Store.getDay(state.date));
   state.openCommentFor = null;
   render();
 }
@@ -312,7 +312,7 @@ async function renderCalendar() {
   // дни, где есть записи (для подсветки) — из истории
   let daysWithData = new Set();
   try {
-    const all = await DB.listDays();
+    const all = await Store.listDays();
     daysWithData = new Set(all.filter((d) => {
       const a = Object.keys(d.assignments || {}).length;
       const ab = Object.keys(d.absent || {}).length;
@@ -472,7 +472,7 @@ function renderSettings() {
   const wInput = h("input", { class: "add-input", placeholder: "Имя рабочего", type: "text" });
   const addWorkerBtn = h("button", { class: "add-btn", onclick: async () => {
     const v = wInput.value.trim(); if (!v) return;
-    await DB.addWorker(v); wInput.value = ""; state.workers = await DB.listWorkers(); render();
+    await Store.addWorker(v); wInput.value = ""; state.workers = await Store.listWorkers(); render();
   } }, "+");
   body.append(h("div", { class: "add-row" }, wInput, addWorkerBtn));
 
@@ -480,12 +480,12 @@ function renderSettings() {
     body.append(h("div", { class: "manage-row" },
       h("span", { class: `manage-name ${w.active === false ? "muted" : ""}` }, w.name),
       h("button", { class: "mini", onclick: async () => {
-        await DB.updateWorker(w.id, { active: w.active === false });
-        state.workers = await DB.listWorkers(); render();
+        await Store.updateWorker(w.id, { active: w.active === false });
+        state.workers = await Store.listWorkers(); render();
       } }, w.active === false ? "вкл" : "выкл"),
       h("button", { class: "mini danger", onclick: async () => {
         if (!confirm(`Удалить рабочего «${w.name}»?`)) return;
-        await DB.deleteWorker(w.id); state.workers = await DB.listWorkers(); render();
+        await Store.deleteWorker(w.id); state.workers = await Store.listWorkers(); render();
       } }, "удал")
     ));
   }
@@ -495,7 +495,7 @@ function renderSettings() {
   const oInput = h("input", { class: "add-input", placeholder: "Название объекта", type: "text" });
   const addObjBtn = h("button", { class: "add-btn", onclick: async () => {
     const v = oInput.value.trim(); if (!v) return;
-    await DB.addObject(v); oInput.value = ""; state.objects = await DB.listObjects(); render();
+    await Store.addObject(v); oInput.value = ""; state.objects = await Store.listObjects(); render();
   } }, "+");
   body.append(h("div", { class: "add-row" }, oInput, addObjBtn));
 
@@ -503,12 +503,12 @@ function renderSettings() {
     body.append(h("div", { class: "manage-row" },
       h("span", { class: `manage-name ${o.active === false ? "muted" : ""}` }, o.name),
       h("button", { class: "mini", onclick: async () => {
-        await DB.updateObject(o.id, { active: o.active === false });
-        state.objects = await DB.listObjects(); render();
+        await Store.updateObject(o.id, { active: o.active === false });
+        state.objects = await Store.listObjects(); render();
       } }, o.active === false ? "вкл" : "выкл"),
       h("button", { class: "mini danger", onclick: async () => {
         if (!confirm(`Удалить объект «${o.name}»?`)) return;
-        await DB.deleteObject(o.id); state.objects = await DB.listObjects(); render();
+        await Store.deleteObject(o.id); state.objects = await Store.listObjects(); render();
       } }, "удал")
     ));
   }
@@ -527,14 +527,34 @@ function renderSettings() {
     fileInput
   ));
 
+  // Облако: статус и выход
+  if (AUTH.enabled()) {
+    body.append(h("div", { class: "section-title" }, "Облако"));
+    body.append(h("div", { class: "hint" }, "Данные хранятся в облаке и доступны с любого устройства."));
+    body.append(h("div", { class: "add-row" },
+      h("button", { class: "wide-btn", onclick: async () => {
+        await Store.flushQueue();
+        alert("Синхронизация выполнена.");
+      } }, "Синхронизировать"),
+    ));
+    body.append(h("div", { class: "add-row" },
+      h("button", { class: "wide-btn danger", onclick: async () => {
+        if (!confirm("Выйти из аккаунта? Данные останутся в облаке.")) return;
+        AUTH.clearSession();
+        await Cloud.logout();
+        location.reload();
+      } }, "Выйти из аккаунта"),
+    ));
+  }
+
   $app.append(header, body, bottomNav("settings"));
 }
 
 async function exportData() {
   const data = {
-    workers: await DB.listWorkers(),
-    objects: await DB.listObjects(),
-    days: await DB.listDays(),
+    workers: await Store.listWorkers(),
+    objects: await Store.listObjects(),
+    days: await Store.listDays(),
     exportedAt: new Date().toISOString(),
   };
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
@@ -551,20 +571,12 @@ async function importData(file) {
   let data;
   try { data = JSON.parse(text); } catch { alert("Не удалось прочитать файл."); return; }
   if (!confirm("Импорт заменит текущие данные. Продолжить?")) return;
-  // Полная замена: очищаем и записываем
-  const db = await DB.open();
-  await new Promise((res, rej) => {
-    const t = db.transaction(["workers", "objects", "days"], "readwrite");
-    t.objectStore("workers").clear();
-    t.objectStore("objects").clear();
-    t.objectStore("days").clear();
-    t.oncomplete = res; t.onerror = () => rej(t.error);
-  });
-  for (const w of (data.workers || [])) await DB.addWorker(w.name);
-  for (const o of (data.objects || [])) await DB.addObject(o.name);
-  for (const d of (data.days || [])) await DB.saveDay(d);
-  state.workers = await DB.listWorkers();
-  state.objects = await DB.listObjects();
+  await Store.clearAll();
+  for (const w of (data.workers || [])) await Store.addWorker(w.name);
+  for (const o of (data.objects || [])) await Store.addObject(o.name);
+  for (const d of (data.days || [])) await Store.saveDay(d);
+  state.workers = await Store.listWorkers();
+  state.objects = await Store.listObjects();
   alert("Импорт выполнен.");
   render();
 }
@@ -572,7 +584,7 @@ async function importData(file) {
 // ---------- История ----------
 async function renderHistory() {
   state.view = "history";
-  const days = await DB.listDays();
+  const days = await Store.listDays();
   state.historyCache = days;
 
   const header = h("header", { class: "topbar" },
@@ -655,7 +667,7 @@ async function renderWorker() {
   if (!worker) { state.view = "workers"; render(); return; }
 
   // собираем все дни, где рабочий упомянут
-  const days = await DB.listDays();
+  const days = await Store.listDays();
   const entries = [];
   let statWork = 0, statRest = 0, statAbsent = 0;
   for (const d of days) {
@@ -729,59 +741,154 @@ function navIcon(kind) {
   return span;
 }
 
-// ---------- старт ----------
-(async function start() {
-  await DB.open();
-  // При первом запуске создаём демо-данные, чтобы было понятно, как пользоваться
-  const workers = await DB.listWorkers();
-  const objects = await DB.listObjects();
-  const meta = await (async () => {
-    const db = await DB.open();
-    const s = db.transaction("meta", "readonly").objectStore("meta");
-    return new Promise((res) => { const r = s.get("seeded"); r.onsuccess = () => res(r.result); r.onerror = () => res(null); });
-  })();
+// ---------- Авторизация (облако Supabase) ----------
+const AUTH = (() => {
+  const cfg = window.APP_CONFIG || {};
+  const url = cfg.SUPABASE_URL;
+  const key = cfg.SUPABASE_ANON_KEY;
+  const SESSION_KEY = "uchet_session";
 
-  if (!meta && workers.length === 0 && objects.length === 0) {
-    await DB.addWorker("Иван Петров");
-    await DB.addWorker("Сергей Смирнов");
-    await DB.addWorker("Алексей Кузнецов");
-    await DB.addObject("Объект №1");
-    await DB.addObject("Объект №2");
-    const db = await DB.open();
-    const s = db.transaction("meta", "readwrite").objectStore("meta");
-    s.put({ key: "seeded", value: true });
+  const enabled = () => !!(url && key);
+
+  function saveSession(s) { try { localStorage.setItem(SESSION_KEY, JSON.stringify(s)); } catch {} }
+  function loadSession() {
+    try { return JSON.parse(localStorage.getItem(SESSION_KEY) || "null"); } catch { return null; }
+  }
+  function clearSession() { try { localStorage.removeItem(SESSION_KEY); } catch {} }
+
+  async function signIn(email, password) {
+    const res = await fetch(`${url}/auth/v1/token?grant_type=password`, {
+      method: "POST",
+      headers: { "apikey": key, "Content-Type": "application/json" },
+      body: JSON.stringify({ email, password }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error_description || data.msg || "Не удалось войти");
+    saveSession(data);
+    return data;
   }
 
+  async function refresh(refreshToken) {
+    const res = await fetch(`${url}/auth/v1/token?grant_type=refresh_token`, {
+      method: "POST",
+      headers: { "apikey": key, "Content-Type": "application/json" },
+      body: JSON.stringify({ refresh_token: refreshToken }),
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    saveSession(data);
+    return data;
+  }
+
+  function isValid(s) { return s && s.access_token && (!s.expires_at || s.expires_at * 1000 > Date.now() + 30000); }
+
+  return { enabled, signIn, refresh, loadSession, saveSession, clearSession, isValid };
+})();
+
+function renderLogin(message) {
+  const logo = h("div", { class: "login-logo" },
+    h("div", { class: "login-icon" }, navIcon("calendar"))
+  );
+  const emailInput = h("input", { class: "add-input", type: "email", placeholder: "Email", autocomplete: "username" });
+  const passInput = h("input", { class: "add-input", type: "password", placeholder: "Пароль", autocomplete: "current-password" });
+  const errBox = h("div", { class: "login-error" }, message || "");
+  const btn = h("button", { class: "login-btn", onclick: async () => {
+    errBox.textContent = "";
+    btn.disabled = true; btn.textContent = "Вход…";
+    try {
+      const session = await AUTH.signIn(emailInput.value.trim(), passInput.value);
+      await startWithSession(session);
+    } catch (e) {
+      errBox.textContent = e.message || "Ошибка входа";
+      btn.disabled = false; btn.textContent = "Войти";
+    }
+  } }, "Войти");
+  passInput.addEventListener("keydown", (e) => { if (e.key === "Enter") btn.click(); });
+
+  const form = h("div", { class: "login-box" },
+    logo,
+    h("div", { class: "login-title" }, "Учёт выходов"),
+    h("div", { class: "login-sub" }, "Войдите, чтобы данные сохранялись в облаке и были доступны с любого устройства"),
+    emailInput, passInput, errBox, btn
+  );
+  $app.replaceChildren(h("div", { class: "login-screen" }, form));
+}
+
+async function startWithSession(session) {
+  Cloud.setSession(session);
+  await Cloud.openLocal();
+  await Cloud.pullAll();          // подтянуть данные из облака
+  await afterLoad();
+}
+
+let _syncInterval = null;
+function startAutoSync() {
+  if (_syncInterval) return;
+  _syncInterval = setInterval(() => Cloud.flushQueue().catch(() => {}), 15000);
+  window.addEventListener("online", () => Cloud.flushQueue().catch(() => {}));
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") Cloud.pullAll().then(render).catch(() => {});
+  });
+}
+
+async function afterLoad() {
   await loadAll();
   render();
+  startAutoSync();
+}
 
-  // Service worker для офлайн-работы (путь относительно страницы — работает и в подпапке GitHub Pages)
+// ---------- старт ----------
+(async function start() {
+  const cloudOn = AUTH.enabled();
+
+  if (cloudOn) {
+    Cloud.setSession(null);
+    // пробуем восстановить сессию
+    let session = AUTH.loadSession();
+    if (session && !AUTH.isValid(session) && session.refresh_token) {
+      session = await AUTH.refresh(session.refresh_token);
+    }
+    if (session && AUTH.isValid(session)) {
+      await startWithSession(session);
+    } else {
+      renderLogin();
+      return;
+    }
+  } else {
+    await Store.open();
+    // Демо-данные при первом запуске (только в локальном режиме)
+    const seeded = localStorage.getItem("uchet_seeded");
+    const workers = await Store.listWorkers();
+    const objects = await Store.listObjects();
+    if (!seeded && workers.length === 0 && objects.length === 0) {
+      await Store.addWorker("Иван Петров");
+      await Store.addWorker("Сергей Смирнов");
+      await Store.addWorker("Алексей Кузнецов");
+      await Store.addObject("Объект №1");
+      await Store.addObject("Объект №2");
+      localStorage.setItem("uchet_seeded", "1");
+    }
+    await afterLoad();
+  }
+
+  // Service worker для офлайн-работы
   if ("serviceWorker" in navigator) {
     const swUrl = new URL("sw.js", document.baseURI).href;
     navigator.serviceWorker.register(swUrl).then((reg) => {
-      // Если уже ждёт новый воркер — активируем и перезагружаемся
-      if (reg.waiting) {
-        reg.waiting.postMessage("SKIP_WAITING");
-      }
-      // Следим за появлением новой версии
+      if (reg.waiting) reg.waiting.postMessage("SKIP_WAITING");
       reg.addEventListener("updatefound", () => {
         const nw = reg.installing;
         if (!nw) return;
         nw.addEventListener("statechange", () => {
-          if (nw.state === "installed" && navigator.serviceWorker.controller) {
-            // Новая версия готова — перезагружаем страницу один раз
-            window.location.reload();
-          }
+          if (nw.state === "installed" && navigator.serviceWorker.controller) window.location.reload();
         });
       });
-      // Проверяем обновления при запуске и при возврате к приложению
       reg.update().catch(() => {});
       document.addEventListener("visibilitychange", () => {
         if (document.visibilityState === "visible") reg.update().catch(() => {});
       });
     }).catch(() => {});
 
-    // Если контроллер сменился (активировался новый SW) — перезагружаемся
     let reloading = false;
     navigator.serviceWorker.addEventListener("controllerchange", () => {
       if (reloading) return;
