@@ -757,6 +757,35 @@ function navIcon(kind) {
   // Service worker для офлайн-работы (путь относительно страницы — работает и в подпапке GitHub Pages)
   if ("serviceWorker" in navigator) {
     const swUrl = new URL("sw.js", document.baseURI).href;
-    navigator.serviceWorker.register(swUrl).catch(() => {});
+    navigator.serviceWorker.register(swUrl).then((reg) => {
+      // Если уже ждёт новый воркер — активируем и перезагружаемся
+      if (reg.waiting) {
+        reg.waiting.postMessage("SKIP_WAITING");
+      }
+      // Следим за появлением новой версии
+      reg.addEventListener("updatefound", () => {
+        const nw = reg.installing;
+        if (!nw) return;
+        nw.addEventListener("statechange", () => {
+          if (nw.state === "installed" && navigator.serviceWorker.controller) {
+            // Новая версия готова — перезагружаем страницу один раз
+            window.location.reload();
+          }
+        });
+      });
+      // Проверяем обновления при запуске и при возврате к приложению
+      reg.update().catch(() => {});
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") reg.update().catch(() => {});
+      });
+    }).catch(() => {});
+
+    // Если контроллер сменился (активировался новый SW) — перезагружаемся
+    let reloading = false;
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+      if (reloading) return;
+      reloading = true;
+      window.location.reload();
+    });
   }
 })();
