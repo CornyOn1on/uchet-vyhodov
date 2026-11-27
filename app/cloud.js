@@ -85,25 +85,34 @@ const Cloud = (() => {
   }
 
   async function flushQueue() {
-    if (!navigator.onLine || !accessToken) return;
+    if (!navigator.onLine || !accessToken) return { sent: 0, left: -1 };
     const ops = await localAll(QUEUE_STORE);
-    if (!ops.length) return;
+    if (!ops.length) return { sent: 0, left: 0 };
     ops.sort((a, b) => a.id - b.id);
+    let sent = 0;
     for (const op of ops) {
       try {
         const res = await api(op.path, op.init);
+        // Успех или «уже существует» — операция обработана, убираем из очереди.
         if (res.ok || res.status === 409) {
           await localDelete(QUEUE_STORE, op.id);
+          sent++;
         } else if (res.status === 401) {
-          return; // сессия истекла — попробуем позже
+          break; // сессия истекла — оставляем очередь, попробуем позже
         } else {
-          // некритичная ошибка (например, конфликт) — убираем, чтобы не зациклиться
-          await localDelete(QUEUE_STORE, op.id);
+          // 4xx (кроме 401): саму операцию не повторяем (например, неверные данные),
+          // но НЕ молчим — помечаем и оставляем, чтобы не потерять молча.
+          const body = await res.text().catch(() => "");
+          op.lastError = res.status + " " + body.slice(0, 120);
+          await localPut(QUEUE_STORE, op);
+          break;
         }
       } catch (e) {
-        return; // нет сети — прекращаем, попробуем позже
+        break; // нет сети — прекращаем, операция остаётся в очереди
       }
     }
+    const left = (await localAll(QUEUE_STORE)).length;
+    return { sent, left };
   }
 
   // ---------- синхронизация из облака в кэш ----------
@@ -111,11 +120,16 @@ const Cloud = (() => {
     if (!navigator.onLine || !accessToken) return;
     try {
       await flushQueue();
+      // Если остались несент операции — НЕ затираем локальные данные,
+      // иначе неотправленные правки пропадут.
+      const left = (await localAll(QUEUE_STORE)).length;
+      if (left > 0) return;
       const [w, o, d] = await Promise.all([
-        api("workers?select=*").then((r) => r.ok ? r.json() : []),
-        api("objects?select=*&order=order.asc").then((r) => r.ok ? r.json() : []),
-        api("days?select=*").then((r) => r.ok ? r.json() : []),
+        api("workers?select=*").then((r) => r.ok ? r.json() : null),
+        api("objects?select=*&order=order.asc").then((r) => r.ok ? r.json() : null),
+        api("days?select=*").then((r) => r.ok ? r.json() : null),
       ]);
+      if (!w || !o || !d) return; // частичный сбой — не трогаем кэш
       await localClear("workers");
       await localClear("objects");
       await localClear("days");

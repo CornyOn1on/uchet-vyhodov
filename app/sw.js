@@ -1,13 +1,13 @@
-// sw.js — service worker: свежие файлы из сети, кэш как запасной вариант для офлайна.
-const CACHE = "uchet-v12";
+﻿// sw.js — service worker: свежие файлы из сети, кэш как запасной вариант для офлайна.
+const CACHE = "uchet-v13";
 const ASSETS = [
   "./",
   "./index.html",
-  "./styles.css?v=12",
-  "./config.js?v=12",
-  "./db.js?v=12",
-  "./cloud.js?v=12",
-  "./app.js?v=12",
+  "./styles.css?v=13",
+  "./config.js?v=13",
+  "./db.js?v=13",
+  "./cloud.js?v=13",
+  "./app.js?v=13",
   "./manifest.webmanifest",
   "./icons/icon-192.png",
   "./icons/icon-512.png",
