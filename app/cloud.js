@@ -14,8 +14,8 @@ const Cloud = (() => {
   const QUEUE_STORE = "sync_queue_c";     // отдельное хранилище под очередь
 
   let cfg = window.APP_CONFIG || {};
-  let base = "";       // https://xxx.supabase.co
-  let key = "";        // anon key
+  let base = cfg.SUPABASE_URL || "";   // https://xxx.supabase.co
+  let key = cfg.SUPABASE_ANON_KEY || ""; // anon key
   let accessToken = ""; // текущий JWT пользователя
   let userId = "";
 
