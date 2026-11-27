@@ -789,14 +789,17 @@ function renderLogin(message) {
   const logo = h("div", { class: "login-logo" },
     h("div", { class: "login-icon" }, navIcon("calendar"))
   );
-  const emailInput = h("input", { class: "add-input", type: "email", placeholder: "Email", autocomplete: "username" });
+  const emailInput = h("input", { class: "add-input", type: "text", placeholder: "Логин", autocomplete: "username", autocapitalize: "none" });
   const passInput = h("input", { class: "add-input", type: "password", placeholder: "Пароль", autocomplete: "current-password" });
   const errBox = h("div", { class: "login-error" }, message || "");
   const btn = h("button", { class: "login-btn", onclick: async () => {
     errBox.textContent = "";
     btn.disabled = true; btn.textContent = "Вход…";
     try {
-      const session = await AUTH.signIn(emailInput.value.trim(), passInput.value);
+      let login = emailInput.value.trim();
+      // Если ввели без "@" — дописываем служебный домен (вход логином, без почты)
+      if (login && !login.includes("@")) login += (window.APP_CONFIG.EMAIL_DOMAIN || "@uchet.local");
+      const session = await AUTH.signIn(login, passInput.value);
       await startWithSession(session);
     } catch (e) {
       errBox.textContent = e.message || "Ошибка входа";
